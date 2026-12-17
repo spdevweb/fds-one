@@ -62,8 +62,6 @@ export interface IDataService {
   saveAccess(a: IAccess): Promise<IAccess>;
   deleteAccess(id: number): Promise<void>;
   searchPeople?(q: string): Promise<IPeopleSearchResult>;
-  reset?(): Promise<void>;
-  setSampleUser?(name: string): void;
 }
 
 export const CHOICES = {

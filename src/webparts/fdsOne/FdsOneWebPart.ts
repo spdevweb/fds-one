@@ -1,15 +1,13 @@
 import * as React from 'react';
 import * as ReactDom from 'react-dom';
 import { Version } from '@microsoft/sp-core-library';
-import { IPropertyPaneConfiguration, PropertyPaneDropdown, PropertyPaneTextField } from '@microsoft/sp-property-pane';
+import { IPropertyPaneConfiguration, PropertyPaneTextField } from '@microsoft/sp-property-pane';
 import { BaseClientSideWebPart } from '@microsoft/sp-webpart-base';
 import { FdsOne } from './components/FdsOne';
 import { IDataService } from './services/models';
-import { SampleDataService } from './services/SampleDataService';
 import { SharePointDataService } from './services/SharePointDataService';
 
 export interface IFdsOneWebPartProps {
-  dataSource: string;
   projectsList: string;
   initiativesList: string;
   urlsList: string;
@@ -19,18 +17,12 @@ export interface IFdsOneWebPartProps {
 }
 
 export default class FdsOneWebPart extends BaseClientSideWebPart<IFdsOneWebPartProps> {
-  private sample?: SampleDataService;
-
   private service(): IDataService {
-    if (this.properties.dataSource === 'lists') {
-      return new SharePointDataService(
-        this.context.spHttpClient, (this.properties.siteUrl ? this.properties.siteUrl.replace(/\/+$/, '') : this.context.pageContext.web.absoluteUrl),
-        this.properties.projectsList || 'Project Definition', this.properties.initiativesList || 'Initiatives',
-        { name: this.context.pageContext.user.displayName, email: this.context.pageContext.user.email },
-        this.properties.urlsList || 'Project URLs', this.properties.notesList || 'Initiative Notes', this.properties.accessList || 'Access');
-    }
-    if (!this.sample) this.sample = new SampleDataService();
-    return this.sample;
+    return new SharePointDataService(
+      this.context.spHttpClient, (this.properties.siteUrl ? this.properties.siteUrl.replace(/\/+$/, '') : this.context.pageContext.web.absoluteUrl),
+      this.properties.projectsList || 'Project Definition', this.properties.initiativesList || 'Initiatives',
+      { name: this.context.pageContext.user.displayName, email: this.context.pageContext.user.email },
+      this.properties.urlsList || 'Project URLs', this.properties.notesList || 'Initiative Notes', this.properties.accessList || 'Access');
   }
 
   public render(): void {
@@ -52,7 +44,6 @@ export default class FdsOneWebPart extends BaseClientSideWebPart<IFdsOneWebPartP
         groups: [{
           groupName: 'Data',
           groupFields: [
-            PropertyPaneDropdown('dataSource', { label: 'Data source', options: [{ key: 'sample', text: 'Sample data (for testing)' }, { key: 'lists', text: 'SharePoint lists' }] }),
             PropertyPaneTextField('siteUrl', { label: 'Site address of the lists (leave empty for this site)' }),
             PropertyPaneTextField('projectsList', { label: 'Projects list name' }),
             PropertyPaneTextField('initiativesList', { label: 'Initiatives list name' }),

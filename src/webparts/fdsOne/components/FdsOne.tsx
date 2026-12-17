@@ -31,14 +31,13 @@ export const FdsOne: React.FC<IFdsOneProps> = ({ service }) => {
   const [page, setPage] = React.useState<'portfolio' | 'project' | 'developers' | 'timeline' | 'mywork' | 'access'>('portfolio');
   const [projectId, setProjectId] = React.useState(0);
   const [drawer, setDrawer] = React.useState<Drawer_ | undefined>();
-  const [asUser, setAsUser] = React.useState('');
 
-  const me = asUser || service.user.name;
-  const entry = data ? data.access.filter((a) => a.name.toLowerCase() === me.toLowerCase() || (!!a.email && a.email.toLowerCase() === (asUser ? '' : service.user.email).toLowerCase()))[0] : undefined;
+  const me = service.user.name;
+  const entry = data ? data.access.filter((a) => a.name.toLowerCase() === me.toLowerCase() || (!!a.email && a.email.toLowerCase() === service.user.email.toLowerCase()))[0] : undefined;
   const setupMode = !!data && data.access.length === 0;
   const role = setupMode ? 'Admin' : entry ? entry.role : 'None';
   const canEdit = role === 'Admin' || role === 'Developer';
-  const user = { name: me, email: asUser ? '' : service.user.email };
+  const user = { name: me, email: service.user.email };
 
   const reload = React.useCallback(async () => {
     try { setData(await service.load()); setError(''); } catch (e) { setError((e as Error).message); }
@@ -97,19 +96,10 @@ export const FdsOne: React.FC<IFdsOneProps> = ({ service }) => {
       <header className="fds-top">
         <div className="fds-brand"><i />FDS ONE</div>
         <nav className="fds-nav" aria-label="Main">{nav('portfolio', 'Portfolio')}{nav('mywork', 'My Work')}{nav('timeline', 'Timeline')}{nav('developers', 'Developers')}{role === 'Admin' ? nav('access', 'Access') : null}</nav>
-        <div className="fds-src">{me} · {role}{service.setSampleUser && data ? (
-          <select aria-label="Test as" value={me} onChange={(e) => { service.setSampleUser!(e.target.value); setAsUser(e.target.value); }} style={{ marginLeft: 8, height: 28, borderRadius: 6 }}>
-            {data.access.map((a) => <option key={a.id} value={a.name}>Test as {a.name} ({a.role})</option>)}
-          </select>) : null}</div>
+        <div className="fds-src">{me} · {role}</div>
       </header>
       <main className="fds-main">
         {error ? <div className="fds-banner">Could not load data: {error}</div> : null}
-        {service.reset ? (
-          <div className="fds-info">
-            You are looking at sample data. Changes you make are saved only in this browser.{' '}
-            <button className="fds-link" style={{ fontWeight: 600, color: '#17406E', textDecoration: 'underline' }} onClick={() => { void service.reset!().then(reload); }}>Reset sample data</button>
-          </div>
-        ) : null}
         {service.warning ? <div className="fds-banner">{service.warning}</div> : null}
         {!data && !error ? <div className="fds-muted" style={{ marginTop: 20 }}>Loading...</div> : null}
         {data && role === 'None' ? <div className="fds-banner">You do not have access yet. Ask your team administrator to add you.</div> : null}
