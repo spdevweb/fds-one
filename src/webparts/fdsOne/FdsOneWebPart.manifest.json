@@ -1,0 +1,21 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx/client-side-web-part-manifest.schema.json",
+  "id": "9a3c1d54-2b7e-4f0a-8d61-5e2f7c4b1a90",
+  "alias": "FdsOneWebPart",
+  "componentType": "WebPart",
+  "version": "*",
+  "manifestVersion": 2,
+  "requiresCustomScript": false,
+  "supportedHosts": ["SharePointWebPart", "SharePointFullPage"],
+  "supportsThemeVariants": true,
+  "preconfiguredEntries": [
+    {
+      "groupId": "5c03119e-3074-46fd-976b-c60198311f70",
+      "group": { "default": "Other" },
+      "title": { "default": "FDS ONE" },
+      "description": { "default": "FDS ONE project and initiative tracker" },
+      "officeFabricIconFontName": "Page",
+      "properties": { "dataSource": "sample", "projectsList": "Project Definition", "initiativesList": "Initiatives", "urlsList": "Project URLs", "notesList": "Initiative Notes", "accessList": "Access" }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx-build/config.2.0.schema.json",
+  "version": "2.0",
+  "bundles": {
+    "fds-one-web-part": {
+      "components": [
+        { "entrypoint": "./lib/webparts/fdsOne/FdsOneWebPart.js", "manifest": "./src/webparts/fdsOne/FdsOneWebPart.manifest.json" }
+      ]
+    }
+  },
+  "externals": {},
+  "localizedResources": {}
+}
