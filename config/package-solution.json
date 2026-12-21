@@ -3,7 +3,7 @@
   "solution": {
     "name": "fds-one-client-side-solution",
     "id": "5b0f2a1e-7c2d-4c53-9d0a-3f6a1e8b9c41",
-    "version": "1.1.0.0",
+    "version": "1.1.1.0",
     "includeClientSideAssets": true,
     "skipFeatureDeployment": true,
     "isDomainIsolated": false
