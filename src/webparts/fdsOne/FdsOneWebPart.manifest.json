@@ -15,7 +15,7 @@
       "title": { "default": "FDS ONE" },
       "description": { "default": "FDS ONE project and initiative tracker" },
       "officeFabricIconFontName": "Page",
-      "properties": { "projectsList": "Project Definition", "initiativesList": "Initiatives", "urlsList": "Project URLs", "notesList": "Initiative Notes", "accessList": "Access" }
+      "properties": { "projectsList": "Project Definition", "initiativesList": "Initiatives", "urlsList": "Project URLs", "notesList": "Initiative Notes", "accessList": "Access", "historyList": "Initiative Status History" }
     }
   ]
 }

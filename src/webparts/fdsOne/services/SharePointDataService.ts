@@ -1,36 +1,33 @@
 import { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
-import { IAccess, IData, IPerson, IPeopleSearchResult, IDataService, IInitiative, INote, IProject, IUrl } from './models';
+import {
+  CHOICES, IData, IDataService, IAccess, IChoiceOptions, IInitiative, INote, IPerson,
+  IPeopleSearchResult, IProject, ISchemaIssue, IStatusHistory, IUrl, normalizeStatus
+} from './models';
 
-/**
- * Internal column names. Change these to match the columns you create.
- * (Internal name = the name the column had when it was first created, without spaces.)
- */
 export const PROJECT_FIELDS = {
   name: 'Title', abbr: 'Abbreviation', status: 'ProjectStatus', highValue: 'HighValue',
-  sponsor: 'ProjectSponsor', clientPoc: 'ClientPOC', org: 'Organization', intakeSource: 'IntakeSource',
-  platform: 'OriginalPlatform', techOverview: 'TechnicalSolutionOverview', priorities: 'AgencyPriority',
-  priorityNarrative: 'AgencyPriorityNarrative', legal: 'LegalRequirement', legalNarrative: 'LegalRequirementNarrative',
-  approvers: 'Approvers', developers: 'Developers'
+  productOwner: 'ProjectSponsor', projectManager: 'ProjectManager', org: 'Organization',
+  intake: 'IntakeSource', intakeOther: 'IntakeSourceOther', platforms: 'OriginalPlatform',
+  platformOther: 'OriginalPlatformOther', tech: 'TechnicalSolutionOverview', priorities: 'AgencyPriority',
+  priorityNarrative: 'AgencyPriorityNarrative', legal: 'LegalRequirement', legalNarrative: 'LegalRequirementNarrative'
 };
-export const URL_FIELDS = { project: 'Project', title: 'Title', url: 'LinkUrl', type: 'LinkType' };
-export const NOTE_FIELDS = { initiative: 'Initiative', title: 'Title', text: 'Note' };
-export const ACCESS_FIELDS = { person: 'Person', role: 'Role' };
 export const INITIATIVE_FIELDS = {
-  project: 'Project', type: 'InitiativeType', title: 'Title', description: 'InitiativeDescription',
-  status: 'InitiativeStatus', pct: 'PercentComplete', submitted: 'DateSubmitted', approved: 'DateApproved',
-  start: 'StartDate', target: 'TargetCompletionDate', actual: 'ActualCompletionDate',
-  approvers: 'Approvers', developers: 'Developers', testers: 'Testers'
+  project: 'Project', type: 'InitiativeType', title: 'Title', status: 'InitiativeStatus',
+  submitted: 'DateSubmitted', start: 'StartDate', target: 'TargetCompletionDate', actual: 'ActualCompletionDate',
+  developers: 'Developers', clientPocs: 'ClientPOC'
 };
+export const HISTORY_FIELDS = { title: 'Title', initiative: 'Initiative', from: 'FromStatus', to: 'ToStatus', by: 'ChangedBy', date: 'ChangedDate', note: 'HistoryNote' };
+export const URL_FIELDS = { project: 'Project', title: 'Title', url: 'LinkUrl', type: 'LinkType' };
+export const NOTE_FIELDS = { project: 'Project', initiative: 'Initiative', title: 'Title', text: 'Note' };
+export const ACCESS_FIELDS = { person: 'Person', role: 'Role' };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export class SharePointDataService implements IDataService {
   public readonly label = 'SharePoint lists';
   public warning = '';
-  private peopleCols = true;
-  private sponsorMulti = false;
-  /** People seen in loaded data (display name -> user id), so saving does not lose them. */
-  private known: { [name: string]: number } = {};
-  private picked: { [name: string]: string } = {};
+  private knownUsers: { [name: string]: number } = {};
+  private pickedUsers: { [name: string]: string } = {};
+  private choices: IChoiceOptions = {};
 
   constructor(
     private http: SPHttpClient,
@@ -38,305 +35,137 @@ export class SharePointDataService implements IDataService {
     private projectsList: string,
     private initiativesList: string,
     public user: { name: string; email: string },
-    private urlsList: string = 'Project URLs',
-    private notesList: string = 'Initiative Notes',
-    private accessList: string = 'Access'
+    private urlsList = 'Project URLs',
+    private notesList = 'Initiative Notes',
+    private accessList = 'Access',
+    private historyList = 'Initiative Status History'
   ) {}
-
-  private async tryGet(url: string): Promise<any[]> {
-    try { return (await this.getJson(url)).value as any[]; } catch (e) { return []; }
-  }
 
   private listUrl(title: string): string {
     return this.siteUrl + "/_api/web/lists/getbytitle('" + encodeURIComponent(title.replace(/'/g, "''")) + "')";
   }
-
   private async getJson(url: string): Promise<any> {
-    const r: SPHttpClientResponse = await this.http.get(url, SPHttpClient.configurations.v1, {
-      headers: { Accept: 'application/json;odata.metadata=none' }
-    });
-    if (!r.ok) throw new Error('SharePoint returned ' + r.status + ': ' + (await r.text()));
-    return r.json();
+    const response: SPHttpClientResponse = await this.http.get(url, SPHttpClient.configurations.v1, { headers: { Accept: 'application/json;odata.metadata=none' } });
+    if (!response.ok) throw new Error('SharePoint returned ' + response.status + ': ' + (await response.text()));
+    return response.json();
   }
-
-  private async postJson(url: string, body: any, merge?: boolean): Promise<any> {
+  private async postJson(url: string, body: any, merge = false): Promise<any> {
     const headers: any = { Accept: 'application/json;odata.metadata=none', 'Content-Type': 'application/json;odata.metadata=none' };
     if (merge) { headers['IF-MATCH'] = '*'; headers['X-HTTP-Method'] = 'MERGE'; }
-    const r = await this.http.post(url, SPHttpClient.configurations.v1, { headers, body: JSON.stringify(body) });
-    if (!r.ok) throw new Error('SharePoint returned ' + r.status + ': ' + (await r.text()));
-    return r.status === 204 ? undefined : r.json();
+    const response = await this.http.post(url, SPHttpClient.configurations.v1, { headers, body: JSON.stringify(body) });
+    if (!response.ok) throw new Error('SharePoint returned ' + response.status + ': ' + (await response.text()));
+    return response.status === 204 ? undefined : response.json();
   }
-
-  private names(v: any): string[] {
-    if (!v) return [];
-    const arr = Array.isArray(v) ? v : [v];
-    return arr.map((x: any) => {
-      const n = (x && x.Title) || '';
-      if (n && x.Id) this.known[n] = x.Id;
-      return n;
-    }).filter((x: string) => !!x);
+  private async deleteItem(list: string, id: number): Promise<void> {
+    const response = await this.http.post(this.listUrl(list) + '/items(' + id + ')', SPHttpClient.configurations.v1, { headers: { 'IF-MATCH': '*', 'X-HTTP-Method': 'DELETE' } });
+    if (!response.ok) throw new Error('SharePoint returned ' + response.status + ': ' + (await response.text()));
   }
-  private day(v: any): string { return v ? String(v).substr(0, 10) : ''; }
-  private ensureArr(v: any): string[] { return Array.isArray(v) ? v : v ? [v] : []; }
-
-  public async load(): Promise<IData> {
-    const P = PROJECT_FIELDS, N = INITIATIVE_FIELDS;
-    const baseSel = [
-      'Id', P.name, P.abbr, P.status, P.highValue, P.org, P.intakeSource, P.platform, P.techOverview,
-      P.priorities, P.priorityNarrative, P.legal, P.legalNarrative,
-      P.sponsor + '/Id', P.sponsor + '/Title', P.clientPoc + '/Id', P.clientPoc + '/Title'
-    ];
-    const extraSel = [P.approvers + '/Id', P.approvers + '/Title', P.developers + '/Id', P.developers + '/Title'];
-    const pUrl = (sel: string[], exp: string[]): string => this.listUrl(this.projectsList) + '/items?$select=' + sel.join(',') + '&$expand=' + exp.join(',') + '&$top=5000';
-    let pj: any;
-    try {
-      pj = await this.getJson(pUrl(baseSel.concat(extraSel), [P.sponsor, P.clientPoc, P.approvers, P.developers]));
-      this.peopleCols = true; this.warning = '';
-    } catch (e) {
-      pj = await this.getJson(pUrl(baseSel, [P.sponsor, P.clientPoc]));
-      this.peopleCols = false;
-      this.warning = "The Project Definition list is missing the 'Approvers' and 'Developers' columns (type: Person or Group, allow multiple selections). Add them, then refresh this page.";
+  private async page(url: string): Promise<any[]> {
+    const rows: any[] = [];
+    let next = url;
+    while (next) {
+      const json = await this.getJson(next);
+      if (Array.isArray(json.value)) rows.push(...json.value);
+      next = json['@odata.nextLink'] || json['odata.nextLink'] || '';
     }
-    const iSel = [
-      'Id', N.title, N.type, N.description, N.status, N.pct, N.submitted, N.approved, N.start, N.target, N.actual,
-      N.project + '/Id', N.approvers + '/Id', N.approvers + '/Title', N.developers + '/Id', N.developers + '/Title', N.testers + '/Id', N.testers + '/Title'
-    ].join(',');
-    const ij = await this.getJson(this.listUrl(this.initiativesList) + '/items?$select=' + iSel + '&$expand=' + [N.project, N.approvers, N.developers, N.testers].join(',') + '&$top=5000');
-
-    try {
-      const fl = await this.getJson(this.listUrl(this.projectsList) + "/fields?$filter=InternalName eq '" + P.sponsor + "'&$select=InternalName,AllowMultipleValues");
-      this.sponsorMulti = !!(fl.value && fl.value[0] && fl.value[0].AllowMultipleValues);
-    } catch (e) { this.sponsorMulti = false; }
-    const projects: IProject[] = (pj.value as any[]).map((r) => ({
-      id: r.Id, name: r[P.name] || '', abbr: r[P.abbr] || '', status: r[P.status] || '', highValue: r[P.highValue] === true ? 'Yes' : r[P.highValue] === false ? 'No' : (r[P.highValue] || 'No'),
-      sponsor: this.names(r[P.sponsor]), clientPoc: this.names(r[P.clientPoc]),
-      approvers: this.names(r[P.approvers]), developers: this.names(r[P.developers]), org: r[P.org] || '',
-      intakeSource: r[P.intakeSource] || '', platform: r[P.platform] || '', techOverview: r[P.techOverview] || '',
-      priorities: this.ensureArr(r[P.priorities]), priorityNarrative: r[P.priorityNarrative] || '',
-      legal: r[P.legal] || '', legalNarrative: r[P.legalNarrative] || ''
-    }));
-    const initiatives: IInitiative[] = (ij.value as any[]).map((r) => ({
-      id: r.Id, projectId: r[N.project] ? r[N.project].Id : 0, type: r[N.type] || '', title: r[N.title] || '',
-      description: r[N.description] || '', status: r[N.status] || '',
-      pct: typeof r[N.pct] === 'number' ? Math.round(r[N.pct] * (r[N.pct] <= 1 ? 100 : 1)) + '%' : (r[N.pct] || '0%'),
-      submitted: this.day(r[N.submitted]), approved: this.day(r[N.approved]), start: this.day(r[N.start]),
-      target: this.day(r[N.target]), actual: this.day(r[N.actual]),
-      approvers: this.names(r[N.approvers]), developers: this.names(r[N.developers]), testers: this.names(r[N.testers])
-    }));
-    initiatives.forEach((i) => {
-      const pr = projects.filter((x) => x.id === i.projectId)[0];
-      i.approvers = pr ? pr.approvers : [];
-      i.developers = pr ? pr.developers : [];
-      i.testers = [];
+    return rows;
+  }
+  private day(value: any): string { return value ? String(value).slice(0, 10) : ''; }
+  private array(value: any): string[] { return Array.isArray(value) ? value : value ? [value] : []; }
+  private people(value: any): IPerson[] {
+    const values = Array.isArray(value) ? value : value ? [value] : [];
+    return values.map((row: any) => {
+      const name = row.Title || row.Name || '';
+      if (name && row.Id) this.knownUsers[name] = row.Id;
+      return { name, email: row.EMail || row.Email || '', id: row.Id };
+    }).filter((person: IPerson) => !!person.name);
+  }
+  private fieldChoices(rows: any[]): IChoiceOptions {
+    const out: IChoiceOptions = {};
+    rows.forEach((field) => {
+      const choices = field.Choices && (field.Choices.results || field.Choices);
+      if (Array.isArray(choices)) out[field.InternalName] = choices.map(String);
     });
-    const U = URL_FIELDS, NF = NOTE_FIELDS, A = ACCESS_FIELDS;
-    const ur = await this.tryGet(this.listUrl(this.urlsList) + '/items?$select=Id,' + U.title + ',' + U.url + ',' + U.type + ',' + U.project + '/Id&$expand=' + U.project + '&$top=5000');
-    const nr = await this.tryGet(this.listUrl(this.notesList) + '/items?$select=Id,' + NF.text + ',Created,Author/Title,' + NF.initiative + '/Id&$expand=Author,' + NF.initiative + '&$top=5000');
-    const ar = await this.tryGet(this.listUrl(this.accessList) + '/items?$select=Id,Title,' + A.role + ',' + A.person + '/Title,' + A.person + '/EMail&$expand=' + A.person + '&$top=500');
-    const urls: IUrl[] = ur.map((r) => ({ id: r.Id, projectId: r[U.project] ? r[U.project].Id : 0, title: r[U.title] || '', url: r[U.url] ? r[U.url].Url : '', type: r[U.type] || '' }));
-    const notes: INote[] = nr.map((r) => ({ id: r.Id, initiativeId: r[NF.initiative] ? r[NF.initiative].Id : 0, text: r[NF.text] || '', author: r.Author ? r.Author.Title : '', created: this.day(r.Created) }));
-    const access: IAccess[] = ar.map((r) => ({ id: r.Id, name: r[A.person] ? r[A.person].Title : r.Title || '', email: r[A.person] ? r[A.person].EMail || '' : '', role: r[A.role] || '' }));
-    return { projects, initiatives, urls, notes, access };
-  }
-
-  public async saveUrl(u: IUrl): Promise<IUrl> {
-    const F = URL_FIELDS;
-    const body: any = { [F.title]: u.title, [F.project + 'Id']: u.projectId, [F.type]: u.type, [F.url]: { Url: u.url, Description: u.title } };
-    const base = this.listUrl(this.urlsList);
-    if (!u.id) { const c = await this.postJson(base + '/items', body); return { ...u, id: c.Id }; }
-    await this.postJson(base + '/items(' + u.id + ')', body, true); return u;
-  }
-  public async deleteUrl(id: number): Promise<void> {
-    await this.http.post(this.listUrl(this.urlsList) + '/items(' + id + ')', SPHttpClient.configurations.v1, { headers: { 'IF-MATCH': '*', 'X-HTTP-Method': 'DELETE' } });
-  }
-  public async saveNote(n: INote): Promise<INote> {
-    const F = NOTE_FIELDS;
-    const c = await this.postJson(this.listUrl(this.notesList) + '/items', { [F.title]: n.text.substr(0, 60), [F.text]: n.text, [F.initiative + 'Id']: n.initiativeId });
-    return { ...n, id: c.Id, author: this.user.name, created: new Date().toISOString().substr(0, 10) };
-  }
-  public async saveAccess(a: IAccess): Promise<IAccess> {
-    const F = ACCESS_FIELDS;
-    const ids = await this.userIds([a.email || a.name]);
-    const body: any = { Title: a.name, [F.role]: a.role, [F.person + 'Id']: ids.length ? ids[0] : null };
-    const base = this.listUrl(this.accessList);
-    if (!a.id) { const c = await this.postJson(base + '/items', body); return { ...a, id: c.Id }; }
-    await this.postJson(base + '/items(' + a.id + ')', body, true); return a;
-  }
-  public async deleteAccess(id: number): Promise<void> {
-    await this.http.post(this.listUrl(this.accessList) + '/items(' + id + ')', SPHttpClient.configurations.v1, { headers: { 'IF-MATCH': '*', 'X-HTTP-Method': 'DELETE' } });
-  }
-
-  /** Search people with SharePoint's own people search (same search as the people picker in Microsoft 365). */
-  private async rawSearch(text: string): Promise<any[]> {
-    const res = await this.postJson(this.siteUrl + '/_api/SP.UI.ApplicationPages.ClientPeoplePickerWebServiceInterface.clientPeoplePickerSearchUser', {
-      queryParams: {
-        QueryString: text, MaximumEntitySuggestions: 30, AllowEmailAddresses: true, AllowOnlyEmailAddresses: false,
-        AllowMultipleEntities: false, PrincipalSource: 15, PrincipalType: 1, SharePointGroupID: 0, UrlZone: 0, UrlZoneSpecified: false, Required: false
-      }
-    });
-    const raw = res && (res.value !== undefined ? res.value : res.d ? res.d.ClientPeoplePickerSearchUser : undefined);
-    let list: any[] = [];
-    try { list = typeof raw === 'string' ? JSON.parse(raw) : raw || []; } catch (e) {
-      console.error('FDS people search: SharePoint people picker response parsing failed', e);
-      list = [];
-    }
-    const users = list.filter((x: any) => x && x.Key && (!x.EntityType || x.EntityType === 'User'));
-    console.info('FDS people search: SharePoint people picker raw result count', list.length, 'user result count', users.length);
-    return users;
-  }
-
-  /** Organization-wide people search (the same index Microsoft Search and Delve use). */
-  private async directorySearch(q: string): Promise<IPerson[]> {
-    const safe = q.replace(/'/g, "''").replace(/[*"]/g, '');
-    const words = safe.split(/\s+/).filter((w) => !!w);
-    if (!words.length) {
-      console.info('FDS people search: organization-wide search raw result count', 0, 'usable result count', 0);
-      return [];
-    }
-    const qt = words.map((w) => w + '*').join(' ');
-    const url = this.siteUrl + "/_api/search/query?querytext='" + encodeURIComponent(qt) +
-      "'&sourceid='b09a7990-05ea-4af9-81ef-edfab16c4e31'&rowlimit=25&trimduplicates=false" +
-      "&selectproperties='PreferredName,WorkEmail,JobTitle,Department,AccountName'";
-    const j = await this.getJson(url);
-    const table = j && j.PrimaryQueryResult && j.PrimaryQueryResult.RelevantResults && j.PrimaryQueryResult.RelevantResults.Table;
-    let rows: any[] = table ? (table.Rows && table.Rows.results ? table.Rows.results : table.Rows || []) : [];
-    if (!Array.isArray(rows)) rows = [];
-    const out: IPerson[] = [];
-    rows.forEach((r: any) => {
-      let cells: any[] = r.Cells && r.Cells.results ? r.Cells.results : r.Cells || [];
-      if (!Array.isArray(cells)) cells = [];
-      const g: { [k: string]: string } = {};
-      cells.forEach((c: any) => { g[c.Key] = c.Value; });
-      const login = g.AccountName;
-      const name = g.PreferredName || g.WorkEmail;
-      if (!login || !name) return;
-      this.picked[name] = login;
-      out.push({ name, email: g.WorkEmail || '', detail: [g.JobTitle, g.Department].filter((y) => !!y).join(' \u00b7 ') });
-    });
-    console.info('FDS people search: organization-wide search raw result count', rows.length, 'usable result count', out.length);
     return out;
   }
-
-  public async searchPeople(q: string): Promise<IPeopleSearchResult> {
-    const fromPicker = async (): Promise<IPerson[]> => {
-      const list = await this.rawSearch(q);
-      return list.map((x: any) => {
-        const d = x.EntityData || {};
-        const name = x.DisplayText || d.Email || x.Key;
-        this.picked[name] = x.Key;
-        return { name, email: d.Email || '', detail: [d.Title, d.Department].filter((y: string) => !!y).join(' \u00b7 ') };
+  private async inspectList(title: string, required: Array<{ name: string; type: string }>, issues: ISchemaIssue[]): Promise<void> {
+    try {
+      const rows = await this.page(this.listUrl(title) + '/fields?$select=InternalName,Title,TypeAsString,Choices,FillInChoice,AllowMultipleValues&$top=5000');
+      this.choices = { ...this.choices, ...this.fieldChoices(rows) };
+      required.forEach((column) => {
+        if (!rows.some((field) => field.InternalName === column.name)) issues.push({ list: title, column: column.name, type: column.type });
       });
-    };
-    const settled = await Promise.all([
-      this.directorySearch(q).then((v) => ({ name: 'Organization-wide search', ok: true, v }), (error) => {
-        console.error('FDS people search: organization-wide search failed', error);
-        return { name: 'Organization-wide search', ok: false, v: [] as IPerson[] };
-      }),
-      fromPicker().then((v) => ({ name: 'SharePoint people picker', ok: true, v }), (error) => {
-        console.error('FDS people search: SharePoint people picker failed', error);
-        return { name: 'SharePoint people picker', ok: false, v: [] as IPerson[] };
-      })
-    ]);
-    const seen: { [k: string]: boolean } = {};
-    const all: IPerson[] = [];
-    settled[0].v.concat(settled[1].v).forEach((p) => {
-      const k = (p.email || p.name).toLowerCase();
-      if (!seen[k]) { seen[k] = true; all.push(p); }
-    });
-    return {
-      people: all.slice(0, 30),
-      diagnostics: settled.filter((method) => !method.ok || method.v.length === 0)
-        .map((method) => method.name + (method.ok ? ' returned no results.' : ' failed.'))
-    };
-  }
-
-  private async findLogin(text: string): Promise<string> {
-    let list: any[];
-    try { list = await this.rawSearch(text); } catch (e) {
-      throw new Error("Could not look up '" + text + "'. Pick the person from the search list instead.");
+    } catch (error) {
+      issues.push({ list: title, column: 'List unavailable', type: 'List' });
     }
-    if (list.length === 1) return list[0].Key;
-    const exact = list.filter((x: any) => String(x.DisplayText || '').toLowerCase() === text.toLowerCase());
-    if (exact.length === 1) return exact[0].Key;
-    if (list.length === 0) throw new Error("Could not find a person named '" + text + "'. Pick the person from the search list.");
-    throw new Error("More than one person matches '" + text + "'. Pick the right one from the search list.");
+  }
+  private async ensureSchema(): Promise<ISchemaIssue[]> {
+    const issues: ISchemaIssue[] = [];
+    await this.inspectList(this.projectsList, Object.keys(PROJECT_FIELDS).map((key) => ({ name: (PROJECT_FIELDS as any)[key], type: key === 'highValue' ? 'Yes/No' : key === 'name' || key.endsWith('Other') ? 'Text' : key === 'tech' || key.endsWith('Narrative') ? 'Multiple lines' : 'Choice/Person' })), issues);
+    await this.inspectList(this.initiativesList, Object.keys(INITIATIVE_FIELDS).map((key) => ({ name: (INITIATIVE_FIELDS as any)[key], type: key === 'project' ? 'Lookup' : key === 'title' ? 'Text' : key.includes('date') || ['submitted', 'start', 'target', 'actual'].indexOf(key) >= 0 ? 'Date' : 'Choice/Person' })), issues);
+    await this.inspectList(this.historyList, Object.keys(HISTORY_FIELDS).map((key) => ({ name: (HISTORY_FIELDS as any)[key], type: key === 'initiative' ? 'Lookup' : key === 'date' ? 'Date' : key === 'title' || key === 'from' || key === 'to' || key === 'by' || key === 'note' ? 'Text' : 'Text' })), issues);
+    await this.inspectList(this.urlsList, Object.keys(URL_FIELDS).map((key) => ({ name: (URL_FIELDS as any)[key], type: key === 'project' ? 'Lookup' : key === 'url' ? 'Hyperlink' : key === 'type' ? 'Choice' : 'Text' })), issues);
+    await this.inspectList(this.notesList, Object.keys(NOTE_FIELDS).map((key) => ({ name: (NOTE_FIELDS as any)[key], type: key === 'project' || key === 'initiative' ? 'Lookup' : 'Text' })), issues);
+    await this.inspectList(this.accessList, Object.keys(ACCESS_FIELDS).map((key) => ({ name: (ACCESS_FIELDS as any)[key], type: key === 'person' ? 'Person' : 'Choice' })), issues);
+    return issues;
+  }
+  private choice(name: string, fallback: string[]): string[] { return this.choices[name] && this.choices[name].length ? this.choices[name] : fallback; }
+  private async loadItems(list: string, select: string, expand: string): Promise<any[]> { return this.page(this.listUrl(list) + '/items?$select=' + select + '&$expand=' + expand + '&$top=5000'); }
+
+  public async load(): Promise<IData> {
+    const schemaIssues = await this.ensureSchema();
+    const P = PROJECT_FIELDS, N = INITIATIVE_FIELDS, H = HISTORY_FIELDS, U = URL_FIELDS, NT = NOTE_FIELDS, A = ACCESS_FIELDS;
+    const projectSelect = ['Id', P.name, P.abbr, P.status, P.highValue, P.org, P.intake, P.intakeOther, P.platforms, P.platformOther, P.tech, P.priorities, P.priorityNarrative, P.legal, P.legalNarrative, P.productOwner + '/Id', P.productOwner + '/Title', P.productOwner + '/EMail', P.projectManager + '/Id', P.projectManager + '/Title', P.projectManager + '/EMail'].join(',');
+    const initiativeSelect = ['Id', N.project + '/Id', N.type, N.title, N.status, N.submitted, N.start, N.target, N.actual, N.developers + '/Id', N.developers + '/Title', N.developers + '/EMail', N.clientPocs + '/Id', N.clientPocs + '/Title', N.clientPocs + '/EMail'].join(',');
+    let projectsRaw: any[] = [], initiativesRaw: any[] = [];
+    try { projectsRaw = await this.loadItems(this.projectsList, projectSelect, [P.productOwner, P.projectManager].join(',')); } catch (error) { projectsRaw = await this.loadItems(this.projectsList, 'Id,' + P.name, ''); this.warning = 'Some Project Definition columns are not available yet. Use the Setup needed banner above to finish configuration.'; }
+    try { initiativesRaw = await this.loadItems(this.initiativesList, initiativeSelect, [N.project, N.developers, N.clientPocs].join(',')); } catch (error) { initiativesRaw = await this.loadItems(this.initiativesList, 'Id,' + N.title + ',' + N.project + '/Id,' + N.status, N.project); this.warning = 'Some Initiatives columns are not available yet. Use the Setup needed banner above to finish configuration.'; }
+    const projects: IProject[] = projectsRaw.map((row) => ({
+      id: row.Id, name: row[P.name] || '', abbr: row[P.abbr] || '', status: row[P.status] || '', highValue: row[P.highValue] === true ? 'Yes' : row[P.highValue] === false ? 'No' : row[P.highValue] || 'No',
+      productOwners: this.people(row[P.productOwner]), projectManagers: this.people(row[P.projectManager]), org: row[P.org] || '', intakeSource: row[P.intake] || '', intakeSourceOther: row[P.intakeOther] || '', originalPlatforms: this.array(row[P.platforms]), originalPlatformOther: row[P.platformOther] || '', techOverview: row[P.tech] || '', priorities: this.array(row[P.priorities]), priorityNarrative: row[P.priorityNarrative] || '', legalRequirements: this.array(row[P.legal]), legalNarrative: row[P.legalNarrative] || ''
+    }));
+    const initiatives: IInitiative[] = initiativesRaw.map((row) => ({ id: row.Id, projectId: row[N.project] ? row[N.project].Id : 0, type: row[N.type] || '', title: row[N.title] || '', status: normalizeStatus(row[N.status] || 'Proposed'), submitted: this.day(row[N.submitted]), start: this.day(row[N.start]), target: this.day(row[N.target]), actual: this.day(row[N.actual]), developers: this.people(row[N.developers]), clientPocs: this.people(row[N.clientPocs]) }));
+    const historyRaw = await this.safePage(this.historyList, 'Id,' + H.title + ',' + H.initiative + '/Id,' + H.from + ',' + H.to + ',' + H.by + ',' + H.date + ',' + H.note, H.initiative);
+    const history: IStatusHistory[] = historyRaw.map((row) => ({ id: row.Id, initiativeId: row[H.initiative] ? row[H.initiative].Id : 0, fromStatus: normalizeStatus(row[H.from] || 'New'), toStatus: normalizeStatus(row[H.to] || ''), changedBy: row[H.by] || '', changedDate: this.day(row[H.date]), note: row[H.note] || '' }));
+    const urlsRaw = await this.safePage(this.urlsList, 'Id,' + U.title + ',' + U.url + ',' + U.type + ',' + U.project + '/Id', U.project);
+    const notesRaw = await this.safePage(this.notesList, 'Id,' + NT.title + ',' + NT.text + ',Created,Author/Title,' + NT.project + '/Id,' + NT.initiative + '/Id', 'Author,' + NT.project + ',' + NT.initiative);
+    const accessRaw = await this.safePage(this.accessList, 'Id,Title,' + A.role + ',' + A.person + '/Title,' + A.person + '/EMail', A.person);
+    const urls: IUrl[] = urlsRaw.map((row) => ({ id: row.Id, projectId: row[U.project] ? row[U.project].Id : 0, title: row[U.title] || '', url: row[U.url] && row[U.url].Url ? row[U.url].Url : row[U.url] || '', type: row[U.type] || '' }));
+    const notes: INote[] = notesRaw.map((row) => ({ id: row.Id, projectId: row[NT.project] ? row[NT.project].Id : 0, initiativeId: row[NT.initiative] ? row[NT.initiative].Id : 0, text: row[NT.text] || '', author: row.Author ? row.Author.Title : '', created: this.day(row.Created) }));
+    const access: IAccess[] = accessRaw.map((row) => ({ id: row.Id, name: row[A.person] ? row[A.person].Title : row.Title || '', email: row[A.person] ? row[A.person].EMail || '' : '', role: row[A.role] || '' }));
+    return { projects, initiatives, urls, notes, access, history, choices: { ...CHOICES, org: this.choice(P.org, CHOICES.org), intake: this.choice(P.intake, CHOICES.intake), platform: this.choice(P.platforms, CHOICES.platform), priorities: this.choice(P.priorities, CHOICES.priorities), legal: this.choice(P.legal, CHOICES.legal), initiativeType: this.choice(N.type, CHOICES.initiativeType), linkType: this.choice(U.type, CHOICES.linkType) }, schemaIssues };
   }
 
-  /** Turn names or emails into SharePoint user ids. Never drops a name silently: it either resolves it or says why not. */
-  private async userIds(values: string[]): Promise<number[]> {
+  private async safePage(list: string, select: string, expand: string): Promise<any[]> { try { return await this.loadItems(list, select, expand); } catch (error) { return []; } }
+  private async findLogin(text: string): Promise<string> { if (this.pickedUsers[text]) return this.pickedUsers[text]; return text.indexOf('@') >= 0 ? 'i:0#.f|membership|' + text : text; }
+  private async rawSearch(text: string): Promise<any[]> {
+    const result = await this.postJson(this.siteUrl + '/_api/SP.UI.ApplicationPages.ClientPeoplePickerWebServiceInterface.clientPeoplePickerSearchUser', { queryParams: { QueryString: text, MaximumEntitySuggestions: 30, AllowEmailAddresses: true, AllowOnlyEmailAddresses: false, AllowMultipleEntities: false, PrincipalSource: 15, PrincipalType: 1, SharePointGroupID: 0, UrlZone: 0, UrlZoneSpecified: false, Required: false } });
+    const raw = result && (result.value !== undefined ? result.value : result.d && result.d.ClientPeoplePickerSearchUser);
+    try { return typeof raw === 'string' ? JSON.parse(raw) : raw || []; } catch (error) { console.error('FDS people search: response parsing failed', error); return []; }
+  }
+  public async searchPeople(query: string): Promise<IPeopleSearchResult> {
+    try { const rows = await this.rawSearch(query); const people = rows.filter((row: any) => row && row.Key).map((row: any) => { const name = row.DisplayText || row.Key; this.pickedUsers[name] = row.Key; return { name, email: row.EntityData && row.EntityData.Email || '', detail: row.EntityData && row.EntityData.Title || '' }; }); console.info('FDS people search: user result count', people.length); return { people, diagnostics: people.length ? [] : ['SharePoint people search returned no results.'] }; } catch (error) { console.error('FDS people search: failed', error); return { people: [], diagnostics: ['SharePoint people search failed.'] }; }
+  }
+  private async userIds(values: IPerson[]): Promise<number[]> {
     const ids: number[] = [];
-    for (const raw of values) {
-      const v = raw.trim();
-      if (!v) continue;
-      if (this.known[v]) { ids.push(this.known[v]); continue; }
-      const login = this.picked[v] ? this.picked[v] : v.indexOf('@') >= 0 ? 'i:0#.f|membership|' + v : await this.findLogin(v);
-      let u: any;
-      try { u = await this.postJson(this.siteUrl + '/_api/web/ensureuser', { logonName: login }); } catch (e) {
-        throw new Error("SharePoint could not find '" + v + "'. Check the spelling or use their full email address.");
-      }
-      if (u && u.Id) { ids.push(u.Id); this.known[v] = u.Id; } else throw new Error("SharePoint could not find '" + v + "'.");
-    }
+    for (const person of values) { const login = await this.findLogin(person.email || person.name); const result = await this.postJson(this.siteUrl + '/_api/web/ensureuser', { logonName: login }); if (result && result.Id) { ids.push(result.Id); this.knownUsers[person.name] = result.Id; } }
     return ids;
   }
-
-  public async saveProject(p: IProject): Promise<IProject> {
-    const F = PROJECT_FIELDS;
-    const body: any = {
-      [F.name]: p.name, [F.abbr]: p.abbr, [F.status]: p.status, [F.org]: p.org, [F.intakeSource]: p.intakeSource,
-      [F.platform]: p.platform, [F.techOverview]: p.techOverview, [F.priorities]: p.priorities,
-      [F.priorityNarrative]: p.priorityNarrative, [F.legal]: p.legal, [F.legalNarrative]: p.legalNarrative,
-      [F.highValue]: p.highValue === 'Yes',
-      [F.clientPoc + 'Id']: await this.userIds(p.clientPoc)
-    };
-    const sp = await this.userIds(p.sponsor);
-    if (this.sponsorMulti) {
-      body[F.sponsor + 'Id'] = sp;
-    } else {
-      if (sp.length > 1) throw new Error("The Project sponsor column holds one person. Remove the extra name, or change that column to allow multiple selections.");
-      body[F.sponsor + 'Id'] = sp.length ? sp[0] : null;
-    }
-    let apIds: number[] = [], dvIds: number[] = [];
-    if (this.peopleCols) {
-      apIds = await this.userIds(p.approvers);
-      dvIds = await this.userIds(p.developers);
-      body[F.approvers + 'Id'] = apIds;
-      body[F.developers + 'Id'] = dvIds;
-    } else if (p.approvers.length || p.developers.length) {
-      throw new Error("Cannot save Approvers or Developers yet: the Project Definition list needs 'Approvers' and 'Developers' columns first.");
-    }
-    const base = this.listUrl(this.projectsList);
-    let id = p.id;
-    if (!id) {
-      const created = await this.postJson(base + '/items', body);
-      id = created.Id;
-    } else {
-      await this.postJson(base + '/items(' + id + ')', body, true);
-    }
-    if (this.peopleCols) {
-      const back = await this.getJson(base + '/items(' + id + ')?$select=' + F.approvers + 'Id,' + F.developers + 'Id,' + F.sponsor + 'Id');
-      const n = (v: any): number => (Array.isArray(v) ? v.length : v && v.results ? v.results.length : 0);
-      if (n(back[F.approvers + 'Id']) !== apIds.length || n(back[F.developers + 'Id']) !== dvIds.length) {
-        throw new Error('SharePoint did not keep every Approver or Developer. Check the Project Definition list columns allow multiple people.');
-      }
-    }
-    return { ...p, id };
+  private date(value: string): string | null { return value ? value + 'T12:00:00Z' : null; }
+  public async saveProject(project: IProject): Promise<IProject> {
+    const F = PROJECT_FIELDS; const body: any = { [F.name]: project.name, [F.abbr]: project.abbr, [F.status]: project.status, [F.highValue]: project.highValue === 'Yes', [F.org]: project.org, [F.intake]: project.intakeSource, [F.intakeOther]: project.intakeSourceOther, [F.platforms]: project.originalPlatforms, [F.platformOther]: project.originalPlatformOther, [F.tech]: project.techOverview, [F.priorities]: project.priorities, [F.priorityNarrative]: project.priorityNarrative, [F.legal]: project.legalRequirements, [F.legalNarrative]: project.legalNarrative, [F.productOwner + 'Id']: await this.userIds(project.productOwners), [F.projectManager + 'Id']: await this.userIds(project.projectManagers) };
+    const base = this.listUrl(this.projectsList); if (!project.id) { const created = await this.postJson(base + '/items', body); return { ...project, id: created.Id }; } await this.postJson(base + '/items(' + project.id + ')', body, true); return project;
   }
-
-  public async saveInitiative(i: IInitiative): Promise<IInitiative> {
-    const F = INITIATIVE_FIELDS;
-    const date = (v: string): string | null => (v ? v + 'T12:00:00Z' : null);
-    const body: any = {
-      [F.title]: i.title, [F.type]: i.type, [F.description]: i.description, [F.status]: i.status,
-      [F.pct]: i.pct, [F.project + 'Id']: i.projectId,
-      [F.submitted]: date(i.submitted), [F.approved]: date(i.approved), [F.start]: date(i.start),
-      [F.target]: date(i.target), [F.actual]: date(i.actual)
-    };
-    const base = this.listUrl(this.initiativesList);
-    if (!i.id) {
-      const created = await this.postJson(base + '/items', body);
-      return { ...i, id: created.Id };
-    }
-    await this.postJson(base + '/items(' + i.id + ')', body, true);
-    return i;
+  public async saveInitiative(initiative: IInitiative, previousStatus?: string, historyNote = ''): Promise<IInitiative> {
+    const F = INITIATIVE_FIELDS; const body: any = { [F.project + 'Id']: initiative.projectId, [F.type]: initiative.type, [F.title]: initiative.title, [F.status]: initiative.status === 'Live' ? 'Complete' : initiative.status, [F.submitted]: this.date(initiative.submitted), [F.start]: this.date(initiative.start), [F.target]: this.date(initiative.target), [F.actual]: this.date(initiative.actual), [F.developers + 'Id']: await this.userIds(initiative.developers), [F.clientPocs + 'Id']: await this.userIds(initiative.clientPocs) };
+    const base = this.listUrl(this.initiativesList); let saved = initiative; if (!initiative.id) { const created = await this.postJson(base + '/items', body); saved = { ...initiative, id: created.Id }; } else { await this.postJson(base + '/items(' + initiative.id + ')', body, true); }
+    if (previousStatus === undefined || previousStatus !== initiative.status) await this.writeHistory(saved, previousStatus || 'New', initiative.status, historyNote);
+    return saved;
   }
+  private async writeHistory(initiative: IInitiative, fromStatus: string, toStatus: string, note: string): Promise<void> { const F = HISTORY_FIELDS; await this.postJson(this.listUrl(this.historyList) + '/items', { [F.title]: initiative.title, [F.initiative + 'Id']: initiative.id, [F.from]: fromStatus, [F.to]: toStatus, [F.by]: this.user.name, [F.date]: this.date(new Date().toISOString().slice(0, 10)), [F.note]: note }); }
+  public async saveUrl(url: IUrl): Promise<IUrl> { const F = URL_FIELDS; const body: any = { [F.project + 'Id']: url.projectId, [F.title]: url.title, [F.type]: url.type, [F.url]: { Url: url.url, Description: url.title } }; const base = this.listUrl(this.urlsList); if (!url.id) { const created = await this.postJson(base + '/items', body); return { ...url, id: created.Id }; } await this.postJson(base + '/items(' + url.id + ')', body, true); return url; }
+  public async deleteUrl(id: number): Promise<void> { await this.deleteItem(this.urlsList, id); }
+  public async saveNote(note: INote): Promise<INote> { const F = NOTE_FIELDS; const body: any = { [F.title]: note.text.slice(0, 60), [F.text]: note.text, [F.project + 'Id']: note.projectId || null, [F.initiative + 'Id']: note.initiativeId || null }; const created = await this.postJson(this.listUrl(this.notesList) + '/items', body); return { ...note, id: created.Id, author: this.user.name, created: new Date().toISOString().slice(0, 10) }; }
+  public async saveAccess(access: IAccess): Promise<IAccess> { const F = ACCESS_FIELDS; const ids = await this.userIds([{ name: access.name, email: access.email }]); const body: any = { Title: access.name, [F.role]: access.role, [F.person + 'Id']: ids[0] || null }; const base = this.listUrl(this.accessList); if (!access.id) { const created = await this.postJson(base + '/items', body); return { ...access, id: created.Id }; } await this.postJson(base + '/items(' + access.id + ')', body, true); return access; }
+  public async deleteAccess(id: number): Promise<void> { await this.deleteItem(this.accessList, id); }
 }
